@@ -53,6 +53,7 @@ pub struct LevelTableParams {
     pub plan: Option<String>,
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -74,6 +75,9 @@ pub async fn level_table(p: LevelTableParams) -> Result<Reply> {
     let results = service::results(&user, &q).await?;
     let mine: Vec<&Played> = results.iter().filter(|r| r.level == level).collect();
     let text = format!("Level.{level} 完成表：已游玩 {} 个谱面", mine.len());
+    if !wants_image(p.output_format.as_deref()) {
+        return Ok(Reply::Text(text));
+    }
     let d = data();
     let lv = level.clone();
     let img = render(move || draw_completion(&d, &lv, &results, plan)).await?;
@@ -88,10 +92,11 @@ pub struct LevelProgressParams {
     pub plan: String,
     /// "已完成", "未完成" or "未游玩" to list one category (optional)
     pub category: Option<String>,
-    /// Page for category lists
+    /// Page for category lists (default 1)
     pub page: Option<usize>,
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -218,9 +223,11 @@ pub async fn level_progress(p: LevelProgressParams) -> Result<Reply> {
 pub struct ScoreListParams {
     /// Level ("13+") or internal constant with one decimal ("13.7")
     pub level: String,
+    /// Page number, 80 scores per page (default 1)
     pub page: Option<usize>,
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -257,7 +264,8 @@ pub async fn level_score_list(p: ScoreListParams) -> Result<Reply> {
     let label = ds.map_or(raw.clone(), py_float);
     let end_page = list.len().div_ceil(80).max(1);
     let page = p.page.unwrap_or(1).clamp(1, end_page);
-    let mut text = format!("「{label}」共计「{}」个成绩，第「{page} / {end_page}」页\n", list.len());
+    let caption = format!("「{label}」共计「{}」个成绩，第「{page} / {end_page}」页", list.len());
+    let mut text = format!("{caption}\n");
     for (i, r) in list.iter().enumerate().skip((page - 1) * 80).take(80) {
         text += &format!("{}. [{}] {} {:.4}% Ra {}\n", i + 1, r.song_id, r.song_name, r.achievements, r.rating);
     }
@@ -275,7 +283,7 @@ pub async fn level_score_list(p: ScoreListParams) -> Result<Reply> {
     };
     let (svc, d) = (user.service, data());
     let img = render(move || Some(draw_score_list(svc, &d, &label, &list, page, end_page, (280 + plc) as u32))).await?;
-    Ok(Reply::image(img, "score_list", text))
+    Ok(Reply::image_with_caption(img, "score_list", caption, text))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -284,10 +292,11 @@ pub struct PlateParams {
     pub version: Option<String>,
     /// Plate type: 将 / 极 / 神 / 舞舞 / 者 (霸者)
     pub plan: Option<String>,
-    /// Page (舞/霸者 tables have 2 pages)
+    /// Page number, 舞/霸者 tables have 2 pages (default 1)
     pub page: Option<usize>,
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -311,6 +320,9 @@ async fn plate_common(p: PlateParams, progress: bool) -> Result<Reply> {
     ensure_data(&d)?;
     let page = p.page.unwrap_or(1).clamp(1, 2);
     let text = format!("{version}{plan}{}", if progress { "进度" } else { "完成表" });
+    if !wants_image(p.output_format.as_deref()) {
+        return Ok(Reply::Text(text));
+    }
     let key = key.to_string();
     let img = render(move || {
         let q = PlateQuery { version: &version, version_name: &key, plan: &plan, page };

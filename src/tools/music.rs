@@ -53,6 +53,7 @@ async fn chart_reply(song: Song, user: Option<User>, prefix: &str, format: Optio
     if !wants_image(format) {
         return Ok(Reply::Text(text));
     }
+    let caption = format!("{prefix}ID {} {}", song.song_id, song.song_name);
     let (theme, ctx) = service::chart_context(user.as_ref(), &song).await;
     let img = render(move || {
         Some(if song.song_id >= 100_000 {
@@ -63,7 +64,7 @@ async fn chart_reply(song: Song, user: Option<User>, prefix: &str, format: Optio
         })
     })
     .await?;
-    Ok(Reply::image(img, "chart_info", text))
+    Ok(Reply::image_with_caption(img, "chart_info", caption, text))
 }
 
 async fn list_reply(songs: Vec<Song>, page: usize, prefix: String, format: Option<&str>) -> Result<Reply> {
@@ -71,8 +72,9 @@ async fn list_reply(songs: Vec<Song>, page: usize, prefix: String, format: Optio
     if !wants_image(format) {
         return Ok(Reply::Text(text));
     }
+    let caption = format!("{}（第 {page} 页）", prefix.trim_end());
     let img = render(move || Some(draw_song_list(&songs, page))).await?;
-    Ok(Reply::image(img, "song_list", text))
+    Ok(Reply::image_with_caption(img, "song_list", caption, text))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -81,8 +83,9 @@ pub struct ChartInfoParams {
     pub song: String,
     /// User QQ number, for personal rating gains on the card (optional)
     pub qq: Option<String>,
-    /// Result page when many titles match
+    /// Result page when many titles match (default 1)
     pub page: Option<usize>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -162,10 +165,11 @@ pub struct SearchParams {
     pub keyword: String,
     /// "title" (default), "ds" (定数查歌), "bpm", "artist" (曲师), "charter" (谱师)
     pub mode: Option<String>,
-    /// Page of the result list
+    /// Page of the result list (default 1)
     pub page: Option<usize>,
     /// User QQ number, for personal rating gains when exactly one song matches
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -292,6 +296,7 @@ pub struct RandomParams {
     pub song_type: Option<String>,
     /// User QQ number, for personal rating gains (optional)
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -320,8 +325,9 @@ pub async fn random_song(p: RandomParams) -> Result<Reply> {
 pub struct WhatParams {
     /// User QQ number (optional)
     pub qq: Option<String>,
-    /// true = recommend a chart that can raise the user's rating (推分/上分/加分)
+    /// true = recommend a chart that can raise the user's rating (推分/上分/加分); default false
     pub rise: Option<bool>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -345,6 +351,7 @@ pub async fn mai_what(p: WhatParams) -> Result<Reply> {
 pub struct FortuneParams {
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the recommended song cover with fortune text—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 

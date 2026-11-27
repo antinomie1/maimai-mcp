@@ -139,3 +139,26 @@ fn user_json_backward_compatible() {
     let fresh: User = serde_json::from_str(r#"{"qq":"1"}"#).unwrap();
     assert_eq!(fresh.theme, Theme::PrismPlus);
 }
+
+#[test]
+fn output_format_defaults_to_image_with_brief_caption() {
+    use image::RgbaImage;
+    use maimai_mcp::tools::{Reply, wants_full_text, wants_image};
+
+    assert!(wants_image(None));
+    assert!(wants_image(Some("image")));
+    assert!(wants_image(Some("both")));
+    assert!(!wants_image(Some("text")));
+    assert!(!wants_image(Some(" TEXT ")));
+
+    assert!(!wants_full_text(None));
+    assert!(!wants_full_text(Some("image")));
+    assert!(!wants_full_text(Some("text")));
+    assert!(wants_full_text(Some("both")));
+    assert!(wants_full_text(Some(" BOTH ")));
+
+    let text_only =
+        Reply::image_with_caption(RgbaImage::new(1, 1), "test", "brief", "full detail").into_result(Some("text"));
+    assert_eq!(text_only.content.len(), 1);
+    assert_eq!(text_only.content[0].as_text().unwrap().text, "full detail");
+}

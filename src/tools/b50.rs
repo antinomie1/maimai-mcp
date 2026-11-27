@@ -17,9 +17,9 @@ pub struct B50Params {
     pub qq: Option<String>,
     /// DivingFish username to query another player instead of the QQ's binding
     pub username: Option<String>,
-    /// true = AP 50 (best 50 among AP/AP+ charts)
+    /// true = AP 50 (best 50 among AP/AP+ charts); default false (B50)
     pub all_perfect: Option<bool>,
-    /// "image" (default), "text" or "both"
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -62,23 +62,32 @@ pub async fn b50(p: B50Params) -> Result<Reply> {
     if !wants_image(p.output_format.as_deref()) {
         return Ok(Reply::Text(text));
     }
+    let caption = format!(
+        "【{} 的 {}】DX Rating: {} (B35: {} + B15: {})",
+        player.name,
+        if ap { "AP50" } else { "B50" },
+        player.rating,
+        b.sd_total,
+        b.dx_total
+    );
     let (theme, svc) =
         if username.is_some() { (Theme::PrismPlus, Service::DivingFish) } else { (user.theme, user.service) };
     let extras = service::b50_extras(&player, username.is_none().then_some(user.qq.as_str())).await;
     let img = render(move || Some(draw_best50(&d, &player, &b, theme, svc, extras))).await?;
-    Ok(Reply::image(img, "b50", text))
+    Ok(Reply::image_with_caption(img, "b50", caption, text))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct RankingParams {
     /// DivingFish username to locate in the ranking (optional)
     pub name: Option<String>,
-    /// Page of the ranking list (50 per page)
+    /// Page of the ranking list, 50 per page (default 1)
     pub page: Option<usize>,
     /// Set together with `mine=true` to find the QQ user's own rank
     pub qq: Option<String>,
-    /// true = 我的排名 (rank of the QQ user's bound DivingFish account)
+    /// true = 我的排名 (rank of the QQ user's bound DivingFish account); default false
     pub mine: Option<bool>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -112,9 +121,10 @@ pub async fn rating_ranking(p: RankingParams) -> Result<Reply> {
     if !wants_image(p.output_format.as_deref()) {
         return Ok(Reply::Text(msg));
     }
+    let caption = format!("查分器 RA 排行第「{page} / {total_pages}」页（共 {} 名玩家）", ranks.len());
     let text = msg.clone();
     let img = render(move || Some(text_to_image(&text))).await?;
-    Ok(Reply::image(img, "ranking", msg))
+    Ok(Reply::image_with_caption(img, "ranking", caption, msg))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

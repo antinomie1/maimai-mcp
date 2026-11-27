@@ -14,12 +14,13 @@ use base64::Engine;
 use image::RgbaImage;
 use rmcp::model::{CallToolResult, ContentBlock};
 
-/// Tool output: text, or an image with a caption.
+/// Tool output: text, or an image with a brief caption and full text fallback.
 pub enum Reply {
     Text(String),
     Image {
         img: RgbaImage,
         prefix: &'static str,
+        caption: String,
         text: String,
     },
     /// A static image file sent as-is (e.g. the JPEG plate requirement chart).
@@ -32,10 +33,21 @@ pub enum Reply {
 
 impl Reply {
     pub fn image(img: RgbaImage, prefix: &'static str, text: impl Into<String>) -> Self {
-        Self::Image { img, prefix, text: text.into() }
+        let text = text.into();
+        Self::Image { img, prefix, caption: text.clone(), text }
     }
 
-    /// Renders per `output_format`: `text` gives text only; anything else adds the image.
+    pub fn image_with_caption(
+        img: RgbaImage,
+        prefix: &'static str,
+        caption: impl Into<String>,
+        text: impl Into<String>,
+    ) -> Self {
+        Self::Image { img, prefix, caption: caption.into(), text: text.into() }
+    }
+
+    /// Renders per `output_format`: `"text"` gives text only, `"both"` gives image + full text,
+    /// and `"image"` (default) gives image + brief caption.
     pub fn into_result(self, format: Option<&str>) -> CallToolResult {
         let blocks = match self {
             Reply::Text(t) => vec![ContentBlock::text(t)],
@@ -47,12 +59,13 @@ impl Reply {
                 Err(e) => vec![ContentBlock::text(format!("{text}\n（图片读取失败：{e}）"))],
             },
             Reply::Image { text, .. } if !wants_image(format) => vec![ContentBlock::text(text)],
-            Reply::Image { img, prefix, text } => match draw::output(&img, prefix) {
+            Reply::Image { img, prefix, caption, text } => match draw::output(&img, prefix) {
                 Ok((png, path)) => {
                     let b64 = base64::engine::general_purpose::STANDARD.encode(png);
+                    let body = if wants_full_text(format) { text } else { caption };
                     vec![
                         ContentBlock::image(b64, "image/png"),
-                        ContentBlock::text(format!("{text}\n[图片已保存: {}]", path.display())),
+                        ContentBlock::text(format!("{body}\n[图片已保存: {}]", path.display())),
                     ]
                 }
                 Err(e) => vec![ContentBlock::text(format!("{text}\n（图片生成失败：{e}）"))],
@@ -82,7 +95,11 @@ where
 }
 
 pub fn wants_image(format: Option<&str>) -> bool {
-    format.is_none_or(|f| !f.eq_ignore_ascii_case("text"))
+    format.map(str::trim).is_none_or(|f| !f.eq_ignore_ascii_case("text"))
+}
+
+pub fn wants_full_text(format: Option<&str>) -> bool {
+    format.map(str::trim).is_some_and(|f| f.eq_ignore_ascii_case("both"))
 }
 
 pub fn require_qq(qq: Option<&str>) -> Result<&str> {

@@ -15,6 +15,7 @@ pub struct PlayScoreParams {
     pub song: String,
     /// User QQ number
     pub qq: Option<String>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -39,9 +40,10 @@ pub async fn play_score(p: PlayScoreParams) -> Result<Reply> {
     if !wants_image(p.output_format.as_deref()) {
         return Ok(Reply::Text(text));
     }
+    let caption = format!("【{}】{} 成绩", song.song_id, song.song_name);
     let (theme, svc) = (user.theme, user.service);
     let img = render(move || Some(draw_play_data(&song, &slots, theme, svc))).await?;
-    Ok(Reply::image(img, "play_score", text))
+    Ok(Reply::image_with_caption(img, "play_score", caption, text))
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -138,6 +140,7 @@ pub struct RiseParams {
     pub level: Option<String>,
     /// Minimum rating gain per chart (optional, default 1)
     pub score: Option<u32>,
+    /// Output format: "image" (default; returns the image with a brief caption—prefer this unless the user explicitly asks for plain text), "text" (plain text only), or "both" (image with full text)
     pub output_format: Option<String>,
 }
 
@@ -176,7 +179,8 @@ pub async fn rise_score(p: RiseParams) -> Result<Reply> {
     if !wants_image(p.output_format.as_deref()) {
         return Ok(Reply::Text(text));
     }
+    let caption = format!("上分推荐（旧版本 {} 首 / 新版本 {} 首）", sd.len(), dx.len());
     let svc = user.service;
     let img = render(move || Some(draw_rise(svc, &sd, sd_low, &dx, dx_low))).await?;
-    Ok(Reply::image(img, "rise_score", text))
+    Ok(Reply::image_with_caption(img, "rise_score", caption, text))
 }
