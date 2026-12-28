@@ -249,9 +249,3 @@ pub struct User {
     #[serde(default)]
     pub lxns_refresh_token: Option<String>,
 }
-
-impl User {
-    pub fn qq_num(&self) -> u64 {
-        self.qq.parse().unwrap_or(0)
-    }
-}

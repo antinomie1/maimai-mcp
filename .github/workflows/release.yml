@@ -20,11 +20,9 @@ jobs:
           - os: ubuntu-latest
             target: x86_64-unknown-linux-gnu
             binary_name: maimai-mcp
-            archive_ext: tar.gz
           - os: windows-latest
             target: x86_64-pc-windows-msvc
             binary_name: maimai-mcp.exe
-            archive_ext: zip
 
     steps:
       - name: Checkout repository
@@ -41,37 +39,29 @@ jobs:
           key: ${{ matrix.target }}
 
       - name: Build release binary
-        run: cargo build --release --target ${{ matrix.target }}
+        run: cargo build --locked --release --target ${{ matrix.target }}
 
-      - name: Package artifacts (Linux)
-        if: runner.os == 'Linux'
-        shell: bash
+      - name: Package release with documentation and notices
+        shell: python
+        env:
+          TARGET: ${{ matrix.target }}
+          BINARY: ${{ matrix.binary_name }}
+          FORMAT: ${{ runner.os == 'Windows' && 'zip' || 'gztar' }}
         run: |
-          TAG_NAME="${GITHUB_REF_NAME:-v0.3.0}"
-          PKG_NAME="maimai-mcp-${TAG_NAME}-${{ matrix.target }}"
-          mkdir -p "dist/${PKG_NAME}"
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "dist/${PKG_NAME}/"
-          cp README.md LICENSE "dist/${PKG_NAME}/" || true
-          if [ -d "docs" ]; then cp -r docs "dist/${PKG_NAME}/"; fi
-          cd dist
-          tar -czvf "${PKG_NAME}.tar.gz" "${PKG_NAME}"
-          echo "ARCHIVE_NAME=${PKG_NAME}.tar.gz" >> $GITHUB_ENV
-          echo "ARCHIVE_PATH=dist/${PKG_NAME}.tar.gz" >> $GITHUB_ENV
-
-      - name: Package artifacts (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $TAG_NAME = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v0.3.0" }
-          $PKG_NAME = "maimai-mcp-$TAG_NAME-${{ matrix.target }}"
-          New-Item -ItemType Directory -Force -Path "dist/$PKG_NAME"
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary_name }}" "dist/$PKG_NAME/"
-          if (Test-Path "README.md") { Copy-Item "README.md" "dist/$PKG_NAME/" }
-          if (Test-Path "LICENSE") { Copy-Item "LICENSE" "dist/$PKG_NAME/" }
-          if (Test-Path "docs") { Copy-Item -Recurse "docs" "dist/$PKG_NAME/" }
-          Compress-Archive -Path "dist/$PKG_NAME/*" -DestinationPath "dist/$PKG_NAME.zip"
-          echo "ARCHIVE_NAME=$PKG_NAME.zip" >> $env:GITHUB_ENV
-          echo "ARCHIVE_PATH=dist/$PKG_NAME.zip" >> $env:GITHUB_ENV
+          import json, os, shutil, subprocess
+          from pathlib import Path
+          e = os.environ
+          meta = json.loads(subprocess.check_output(["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"]))
+          version = e["GITHUB_REF_NAME"] if e.get("GITHUB_REF_TYPE") == "tag" else "v" + meta["packages"][0]["version"]
+          stage = Path("dist") / f"maimai-mcp-{version}-{e['TARGET']}"
+          stage.mkdir(parents=True, exist_ok=True)
+          shutil.copy2(Path("target") / e["TARGET"] / "release" / e["BINARY"], stage)
+          for notice in ["README.md", "LICENSE", "LICENSE-UPSTREAM"]:
+              shutil.copy2(notice, stage)
+          shutil.copytree("docs", stage / "docs", dirs_exist_ok=True)
+          archive = Path(shutil.make_archive(str(stage), e["FORMAT"], stage.parent, stage.name))
+          with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              print(f"ARCHIVE_PATH={archive}", file=f)
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2

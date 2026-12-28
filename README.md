@@ -67,7 +67,7 @@ LXNS_DEV_TOKEN=...                       # 落雪开发者 Token（可选）
 ```
 
 资源包：[Cloudreve](https://cloud.yuzuchan.moe/f/34s7/Resource%20CN1.55.7z) / [OneDrive](https://yuzuai-my.sharepoint.com/:u:/g/personal/yuzu_yuzuchan_moe/IQBGKHie6MAaTZy3rME7Q-ruAVKgXDCKROqz5e25KtMeeVY?e=53eC6a)，
-增量包 [Resource 3.1.5 UPDATE](https://cloud.yuzuchan.moe/f/x3f3/Resource%203.1.5%20UPDATE.7z)。请遵守上游美术与字体声明。
+增量包请依次覆盖到同一 static 目录：[Resource 3.1.5 UPDATE](https://cloud.yuzuchan.moe/f/x3f3/Resource%203.1.5%20UPDATE.7z)、[Resource 3.1.8 UPDATE（丸、廻及新版牌子条件图）](https://cloud.yuzuchan.moe/f/XpTg/Resource%203.1.8%20UPDATE.7z)。请遵守上游美术与字体声明。
 
 ---
 
@@ -77,6 +77,7 @@ LXNS_DEV_TOKEN=...                       # 落雪开发者 Token（可选）
 从 [GitHub Releases](https://github.com/antinomie1/maimai-mcp/releases) 下载适合您系统架构的压缩包（Windows / Linux），解压后直接使用。
 
 ### 2. 方式 B：从源码编译
+需要 Rust 和 C 工具链（Linux 可用 GCC/Clang，Windows 使用 MSVC）；字体栅格器随二进制构建，不要求单独安装系统字体库。
 ```bash
 cargo build --release
 ```

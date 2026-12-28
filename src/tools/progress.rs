@@ -288,7 +288,7 @@ pub async fn level_score_list(p: ScoreListParams) -> Result<Reply> {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PlateParams {
-    /// Plate version character: 真 超 檄 橙 晓 桃 樱 紫 堇 白 雪 辉 舞 霸 熊 华 爽 煌 宙 星 祭 祝 双 宴 镜 彩. Omit for the plate requirement chart (牌子条件).
+    /// Plate version character: 真 超 檄 橙 晓 桃 樱 紫 堇 白 雪 辉 舞 霸 熊 华 爽 煌 宙 星 祭 祝 双 宴 镜 彩 丸 廻. Omit for the plate requirement chart (牌子条件).
     pub version: Option<String>,
     /// Plate type: 将 / 极 / 神 / 舞舞 / 者 (霸者)
     pub plan: Option<String>,
@@ -302,6 +302,9 @@ pub struct PlateParams {
 
 async fn plate_common(p: PlateParams, progress: bool) -> Result<Reply> {
     let Some(raw) = p.version.as_deref().map(str::trim).filter(|v| !v.is_empty()) else {
+        if !wants_image(p.output_format.as_deref()) {
+            return Ok(Reply::Text("牌子条件：将 = 全曲 SSS（真系除外）；极 = 全曲 FC；神 = 全曲 AP；舞舞 = 全曲 FDX。具体曲目范围以对应版本完成表为准。".into()));
+        }
         return Ok(Reply::File { path: pic("table_condition.jpg"), mime: "image/jpeg", text: "牌子条件".into() });
     };
     let user = service::auth_user(require_qq(p.qq.as_deref())?)?;

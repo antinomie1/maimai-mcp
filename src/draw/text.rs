@@ -1,26 +1,19 @@
 #![allow(clippy::too_many_arguments)]
-//! Text rendering that mirrors Pillow + libraqm: HarfBuzz shaping (rustybuzz),
-//! 26.6 fixed-point pen positions, FreeType metric rounding, Pillow anchors,
-//! filled strokes and `multiline_text` spacing.
-
+//! Shape once and compose hinted FreeType glyph masks on the same 26.6-pixel grid as Pillow.
 use crate::config::CONFIG;
-use ab_glyph::{Font as _, FontRef, GlyphId, PxScale, point};
+use freetype::{Library, RenderMode, StrokerLineCap, StrokerLineJoin, face::LoadFlag};
 use image::RgbaImage;
-use std::sync::LazyLock;
+use std::{
+    cell::{OnceCell, RefCell},
+    collections::HashMap,
+    rc::Rc,
+    sync::LazyLock,
+};
 
 pub type Color = [u8; 4];
-pub const WHITE: Color = [255, 255, 255, 255];
+pub const WHITE: Color = [255; 4];
 pub const BLACK: Color = [0, 0, 0, 255];
 
-pub struct Font {
-    face: rustybuzz::Face<'static>,
-    ab: FontRef<'static>,
-    upem: f32,
-    asc: f32,
-    desc: f32,
-}
-
-/// Upstream font handles: SIYUAN, TBFONT, FOTNEWRODIN, SHANGGUMONO.
 #[derive(Clone, Copy)]
 pub enum F {
     Sy,
@@ -28,135 +21,146 @@ pub enum F {
     Fot,
     Sg,
 }
-
-struct Fonts {
-    sy: Option<Font>,
-    tb: Option<Font>,
-    fot: Option<Font>,
-    sg: Option<Font>,
+static BYTES: [LazyLock<Option<Vec<u8>>>; 4] = [
+    LazyLock::new(|| data("ResourceHanRoundedCN-Bold.ttf")),
+    LazyLock::new(|| data("Torus SemiBold.otf")),
+    LazyLock::new(|| data("FOT-NewRodin Pro EB.otf")),
+    LazyLock::new(|| data("ShangguMonoSC-Regular.otf")),
+];
+fn data(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(CONFIG.static_dir.join("font").join(name))
+        .inspect_err(|e| log::warn!("字体加载失败 {name}: {e}"))
+        .ok()
 }
-
-static FONTS: LazyLock<Fonts> = LazyLock::new(|| {
-    let load = |name: &str| {
-        let font = Font::load(&CONFIG.static_dir.join("font").join(name));
-        if font.is_none() {
-            log::warn!("字体加载失败: {name}");
-        }
-        font
-    };
-    Fonts {
-        sy: load("ResourceHanRoundedCN-Bold.ttf"),
-        tb: load("Torus SemiBold.otf"),
-        fot: load("FOT-NewRodin Pro EB.otf"),
-        sg: load("ShangguMonoSC-Regular.otf"),
-    }
-});
-
-pub fn font(f: F) -> Option<&'static Font> {
-    match f {
-        F::Sy => FONTS.sy.as_ref(),
-        F::Tb => FONTS.tb.as_ref(),
-        F::Fot => FONTS.fot.as_ref(),
-        F::Sg => FONTS.sg.as_ref(),
-    }
+// Faces carry mutable size/glyph slots; only the immutable font file is shared between threads.
+thread_local! { static FONTS: [OnceCell<Option<Rc<Font>>>;4]=const{[const{OnceCell::new()};4]}; }
+fn font(f: F) -> Option<Rc<Font>> {
+    FONTS.with(|fonts| {
+        fonts[f as usize]
+            .get_or_init(|| {
+                let bytes = BYTES[f as usize].as_deref()?;
+                let lib = Library::init().ok()?;
+                Some(Rc::new(Font {
+                    ft: lib.new_memory_face2(bytes, 0).ok()?,
+                    hb: rustybuzz::Face::from_slice(bytes, 0)?,
+                    lib,
+                    glyphs: Default::default(),
+                }))
+            })
+            .clone()
+    })
 }
-
-/// FreeType `PIXEL()`: 26.6 -> nearest pixel.
+struct Font {
+    lib: Library,
+    ft: freetype::Face<&'static [u8]>,
+    hb: rustybuzz::Face<'static>,
+    glyphs: RefCell<HashMap<(u32, u32, i32), Rc<Mask>>>,
+}
+struct Mask {
+    left: i32,
+    top: i32,
+    w: usize,
+    h: usize,
+    alpha: Vec<u8>,
+}
 fn pixel(v: i32) -> i32 {
-    ((v + 32) & -64) >> 6
-}
-
-struct Shaped {
-    /// (glyph, pen x in px, y offset in px)
-    glyphs: Vec<(GlyphId, i32, i32)>,
-    width26: i32,
+    (v + 32) >> 6
 }
 
 impl Font {
-    fn load(path: &std::path::Path) -> Option<Self> {
-        let bytes: &'static [u8] = Box::leak(std::fs::read(path).ok()?.into_boxed_slice());
-        let face = rustybuzz::Face::from_slice(bytes, 0)?;
-        let ab = FontRef::try_from_slice(bytes).ok()?;
-        let hhea = face.tables().hhea;
-        let upem = f32::from(face.units_per_em() as u16);
-        Some(Self { asc: f32::from(hhea.ascender), desc: f32::from(hhea.descender), face, ab, upem })
-    }
-
-    fn to26(&self, units: f32, size: f32) -> i32 {
-        (units * size * 64.0 / self.upem).round() as i32
-    }
-
-    /// Grid-fitted ascender / descender in 26.6 (FreeType rounds outwards).
-    fn metrics26(&self, size: f32) -> (i32, i32) {
-        let a = self.to26(self.asc, size);
-        let d = self.to26(self.desc, size);
-        ((a + 63) & -64, d & -64)
-    }
-
-    fn scale(&self, size: f32) -> PxScale {
-        PxScale::from(size * self.ab.height_unscaled() / self.upem)
-    }
-
-    fn shape(&self, text: &str, size: f32) -> Shaped {
+    fn layout(&self, text: &str, size: f32) -> (Vec<(u32, i32, i32)>, i32) {
         let mut buf = rustybuzz::UnicodeBuffer::new();
         buf.push_str(text);
         buf.guess_segment_properties();
-        let out = rustybuzz::shape(&self.face, &[], buf);
-        let mut pos = 0;
-        let glyphs = out
+        let run = rustybuzz::shape(&self.hb, &[], buf);
+        let fixed = |n: i32| (n as f64 * f64::from(size) * 64. / f64::from(self.hb.units_per_em())).round() as i32;
+        let mut advance = 0;
+        let glyphs = run
             .glyph_infos()
             .iter()
-            .zip(out.glyph_positions())
-            .map(|(info, p)| {
-                let px = pixel(pos + self.to26(p.x_offset as f32, size));
-                let py = pixel(self.to26(p.y_offset as f32, size));
-                pos += self.to26(p.x_advance as f32, size);
-                (GlyphId(info.glyph_id as u16), px, py)
+            .zip(run.glyph_positions())
+            .map(|(g, p)| {
+                let x = pixel(advance + fixed(p.x_offset));
+                // HarfBuzz rounds the nominal advance and its GPOS adjustment separately.
+                // Rounding their sum drifts by a pixel on longer lines with kerning.
+                let nominal =
+                    self.hb.glyph_hor_advance(rustybuzz::ttf_parser::GlyphId(g.glyph_id as u16)).map_or(0, i32::from);
+                advance += if p.x_advance == 0 { 0 } else { fixed(nominal) + fixed(p.x_advance - nominal) };
+                (g.glyph_id, x, pixel(fixed(p.y_offset)))
             })
             .collect();
-        Shaped { glyphs, width26: pos }
+        (glyphs, advance)
     }
-
-    /// `font.getlength(text)`.
-    pub fn length(&self, text: &str, size: f32) -> f32 {
-        self.shape(text, size).width26 as f32 / 64.0
+    fn length(&self, text: &str, size: f32) -> f32 {
+        self.layout(text, size).1 as f32 / 64.
     }
-
-    /// Vertical extent (y_max, y_min) of the inked glyphs, baseline-relative, up positive.
-    fn ink_y(&self, sh: &Shaped, size: f32) -> (i32, i32) {
-        let scale = self.scale(size);
-        let (mut top, mut bottom) = (0i32, 0i32);
-        for &(id, px, py) in &sh.glyphs {
-            if let Some(g) = self.ab.outline_glyph(id.with_scale_and_position(scale, point(px as f32, -py as f32))) {
-                let b = g.px_bounds();
-                top = top.max(-b.min.y.floor() as i32);
-                bottom = bottom.min(-b.max.y.ceil() as i32);
+    fn mask(&self, id: u32, size: u32, stroke: i32) -> Option<Rc<Mask>> {
+        let key = (id, size, stroke);
+        if let Some(m) = self.glyphs.borrow().get(&key) {
+            return Some(m.clone());
+        }
+        self.ft.set_pixel_sizes(0, size).ok()?;
+        self.ft.load_glyph(id, if stroke > 0 { LoadFlag::NO_BITMAP } else { LoadFlag::RENDER }).ok()?;
+        let slot = self.ft.glyph();
+        let bitmap_glyph;
+        let (bitmap, left, top) = if stroke > 0 {
+            let pen = self.lib.new_stroker().ok()?;
+            pen.set((stroke * 64).into(), StrokerLineCap::Round, StrokerLineJoin::Round, 0);
+            bitmap_glyph =
+                slot.get_glyph().ok()?.stroke_border(&pen, false).ok()?.to_bitmap(RenderMode::Normal, None).ok()?;
+            (bitmap_glyph.bitmap(), bitmap_glyph.left(), bitmap_glyph.top())
+        } else {
+            (slot.bitmap(), slot.bitmap_left(), slot.bitmap_top())
+        };
+        let (w, h) = (bitmap.width() as usize, bitmap.rows() as usize);
+        let mut alpha = Vec::with_capacity(w * h);
+        if w > 0 && h > 0 {
+            let pitch = bitmap.pitch().unsigned_abs() as usize;
+            for y in 0..h {
+                let row = if bitmap.pitch() < 0 { h - 1 - y } else { y };
+                let line = &bitmap.buffer()[row * pitch..(row + 1) * pitch];
+                match bitmap.pixel_mode().ok()? {
+                    freetype::bitmap::PixelMode::Gray => alpha.extend_from_slice(&line[..w]),
+                    freetype::bitmap::PixelMode::Mono => {
+                        alpha.extend((0..w).map(|x| if line[x / 8] & (0x80 >> (x % 8)) != 0 { 255 } else { 0 }))
+                    }
+                    _ => return None,
+                }
             }
         }
-        (top, bottom)
+        let m = Rc::new(Mask { left, top, w, h, alpha });
+        let mut cache = self.glyphs.borrow_mut();
+        if cache.len() >= 512 {
+            cache.clear()
+        }
+        // Don't pin huge individual glyphs in the cache.
+        if m.alpha.len() <= 8192 {
+            cache.insert(key, m.clone());
+        }
+        Some(m)
     }
-
-    /// Bottom of `getbbox(text)` with the default `la` anchor.
-    pub fn bbox_bottom(&self, text: &str, size: f32) -> i32 {
-        let sh = self.shape(text, size);
-        pixel(self.metrics26(size).0) - self.ink_y(&sh, size).1
-    }
-
-    /// Right of `getbbox(text)`.
-    pub fn bbox_right(&self, text: &str, size: f32) -> i32 {
-        let sh = self.shape(text, size);
-        let scale = self.scale(size);
-        let mut right = pixel(sh.width26);
-        for &(id, px, py) in &sh.glyphs {
-            if let Some(g) = self.ab.outline_glyph(id.with_scale_and_position(scale, point(px as f32, -py as f32))) {
-                right = right.max(g.px_bounds().max.x.ceil() as i32);
+    fn bounds(&self, items: &[(u32, i32, i32)], size: u32, advance: i32) -> (i32, i32, i32, i32) {
+        let (mut l, mut t, mut r, mut b) = (0, 0, pixel(advance), 0);
+        for &(id, x, y) in items {
+            if let Some(m) = self.mask(id, size, 0) {
+                l = l.min(x + m.left);
+                t = t.max(y + m.top);
+                r = r.max(x + m.left + m.w as i32);
+                b = b.min(y + m.top - m.h as i32);
             }
         }
-        right
+        (l, t, r, b)
+    }
+    fn bbox_bottom(&self, text: &str, size: f32) -> i32 {
+        let (run, advance) = self.layout(text, size);
+        let _ = self.ft.set_pixel_sizes(0, size as u32);
+        pixel(self.ft.size_metrics().map_or(0, |m| m.ascender as i32)) - self.bounds(&run, size as u32, advance).3
+    }
+    fn bbox_right(&self, text: &str, size: f32) -> i32 {
+        let (run, advance) = self.layout(text, size);
+        self.bounds(&run, size as u32, advance).2
     }
 
-    /// Draws one line; `(x, y)` is the anchor point.
-    #[allow(clippy::too_many_arguments)]
     fn draw_line(
         &self,
         img: &mut RgbaImage,
@@ -169,123 +173,80 @@ impl Font {
         stroke: i32,
         stroke_color: Color,
     ) {
-        let sh = self.shape(text, size);
-        let (asc, desc) = self.metrics26(size);
-        let x_anchor = match anchor[0] {
-            b'm' => pixel(sh.width26 / 2),
-            b'r' => pixel(sh.width26),
-            _ => 0,
-        };
-        let y_anchor = match anchor[1] {
-            b'a' => pixel(asc),
-            b'm' => pixel((asc + desc) / 2),
-            b'd' => pixel(desc),
-            b't' => self.ink_y(&sh, size).0,
-            b'b' => self.ink_y(&sh, size).1,
-            _ => 0,
-        };
-        let ox = x.floor() as i32 - x_anchor;
-        let base = y.floor() as i32 + y_anchor;
-        let scale = self.scale(size);
-
-        // Rasterise into a coverage buffer padded by the stroke width.
-        let outlines: Vec<_> = sh
-            .glyphs
-            .iter()
-            .filter_map(|&(id, px, py)| {
-                self.ab.outline_glyph(id.with_scale_and_position(scale, point((ox + px) as f32, (base - py) as f32)))
-            })
-            .collect();
-        if outlines.is_empty() {
+        let (run, advance) = self.layout(text, size);
+        let size = size as u32;
+        if self.ft.set_pixel_sizes(0, size).is_err() {
             return;
         }
-        let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
-        for g in &outlines {
-            let b = g.px_bounds();
-            x0 = x0.min(b.min.x as i32);
-            y0 = y0.min(b.min.y as i32);
-            x1 = x1.max(b.max.x as i32);
-            y1 = y1.max(b.max.y as i32);
-        }
-        let pad = stroke.max(0);
-        let (bx, by) = (x0 - pad, y0 - pad);
-        let (w, h) = ((x1 - x0 + 2 * pad) as usize, (y1 - y0 + 2 * pad) as usize);
-        let mut cov = vec![0f32; w * h];
-        for g in &outlines {
-            let b = g.px_bounds();
-            let (gx, gy) = (b.min.x as i32 - bx, b.min.y as i32 - by);
-            g.draw(|px, py, c| {
-                let (cx, cy) = (gx + px as i32, gy + py as i32);
-                if cx >= 0 && cy >= 0 && (cx as usize) < w && (cy as usize) < h {
-                    let v = &mut cov[cy as usize * w + cx as usize];
-                    *v = v.max(c.min(1.0));
+        let Some(metrics) = self.ft.size_metrics() else { return };
+        let (l, t, r, b) = self.bounds(&run, size, advance);
+        let ox = x.floor() as i32
+            - match anchor[0] {
+                b'm' => pixel(advance / 2),
+                b'r' => pixel(advance),
+                _ => 0,
+            };
+        let base = y.floor() as i32
+            + match anchor[1] {
+                b'a' => pixel(metrics.ascender as i32),
+                b'd' => pixel(metrics.descender as i32),
+                b'm' => pixel(((metrics.ascender + metrics.descender) / 2) as i32),
+                b't' => t,
+                b'b' => b,
+                _ => 0,
+            };
+        let paint = |img: &mut RgbaImage, sw: i32, ink: Color| {
+            let (w, h) = ((r - l + 2 * sw) as usize, (t - b + 2 * sw) as usize);
+            if w == 0 || h == 0 {
+                return;
+            }
+            let mut mask = vec![0u8; w * h];
+            for &(id, gx, gy) in &run {
+                if let Some(m) = self.mask(id, size, sw) {
+                    let (gx, gy) = (gx + m.left - l + sw, t + sw - gy - m.top);
+                    for (my, row) in m.alpha.chunks(m.w.max(1)).enumerate() {
+                        let yy = gy + my as i32;
+                        if !(0..h as i32).contains(&yy) {
+                            continue;
+                        }
+                        for (mx, &a) in row.iter().enumerate() {
+                            let xx = gx + mx as i32;
+                            if a == 0 || !(0..w as i32).contains(&xx) {
+                                continue;
+                            }
+                            let old = &mut mask[yy as usize * w + xx as usize];
+                            *old = a + div255(u32::from(*old) * u32::from(255 - a));
+                        }
+                    }
                 }
-            });
-        }
+            }
+            for (my, row) in mask.chunks_exact(w).enumerate() {
+                let yy = base - t - sw + my as i32;
+                if !(0..img.height() as i32).contains(&yy) {
+                    continue;
+                }
+                for (mx, &v) in row.iter().enumerate() {
+                    let xx = ox + l - sw + mx as i32;
+                    if v == 0 || !(0..img.width() as i32).contains(&xx) {
+                        continue;
+                    }
+                    let px = img.get_pixel_mut(xx as u32, yy as u32);
+                    for c in 0..4 {
+                        px[c] = div255(u32::from(px[c]) * u32::from(255 - v) + u32::from(ink[c]) * u32::from(v));
+                    }
+                }
+            }
+        };
         if stroke > 0 {
-            blend(img, &dilate(&cov, w, h, stroke), w, h, bx, by, stroke_color);
+            paint(img, stroke, stroke_color);
         }
-        blend(img, &cov, w, h, bx, by, color);
+        paint(img, 0, color);
     }
 }
-
-/// Filled stroke: coverage dilated by a disk of radius `r` (antialiased edge).
-fn dilate(cov: &[f32], w: usize, h: usize, r: i32) -> Vec<f32> {
-    let kernel: Vec<(i32, i32, f32)> = (-r..=r)
-        .flat_map(|dy| (-r..=r).map(move |dx| (dx, dy)))
-        .filter_map(|(dx, dy)| {
-            let weight = (r as f32 + 0.5 - ((dx * dx + dy * dy) as f32).sqrt()).clamp(0.0, 1.0);
-            (weight > 0.0).then_some((dx, dy, weight))
-        })
-        .collect();
-    let mut out = vec![0f32; w * h];
-    for y in 0..h as i32 {
-        for x in 0..w as i32 {
-            let c = cov[y as usize * w + x as usize];
-            if c <= 0.0 {
-                continue;
-            }
-            for &(dx, dy, k) in &kernel {
-                let (nx, ny) = (x + dx, y + dy);
-                if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
-                    let o = &mut out[ny as usize * w + nx as usize];
-                    *o = o.max(c * k);
-                }
-            }
-        }
-    }
-    out
+fn div255(n: u32) -> u8 {
+    let v = n + 128;
+    ((v + (v >> 8)) >> 8) as u8
 }
-
-/// Pillow `draw_bitmap`: lerp ink into the image by 8-bit coverage.
-fn blend(img: &mut RgbaImage, cov: &[f32], w: usize, h: usize, bx: i32, by: i32, ink: Color) {
-    let (iw, ih) = (img.width() as i32, img.height() as i32);
-    for y in 0..h as i32 {
-        let ty = by + y;
-        if ty < 0 || ty >= ih {
-            continue;
-        }
-        for x in 0..w as i32 {
-            let tx = bx + x;
-            let m = (cov[y as usize * w + x as usize] * 255.0).round() as u32;
-            if tx < 0 || tx >= iw || m == 0 {
-                continue;
-            }
-            let px = img.get_pixel_mut(tx as u32, ty as u32);
-            let (sa, da) = (ink[3] as u32 * m / 255, px[3] as u32);
-            let oa = sa + da * (255 - sa) / 255;
-            if oa == 0 {
-                continue;
-            }
-            for c in 0..3 {
-                let v = (ink[c] as u32 * sa * 255 + px[c] as u32 * da * (255 - sa)) / (oa * 255).max(1);
-                px[c] = v.min(255) as u8;
-            }
-            px[3] = oa.min(255) as u8;
-        }
-    }
-}
-
 /// Upstream `DrawText.draw` (handles `multiline`).
 #[allow(clippy::too_many_arguments)]
 pub fn draw_full(

@@ -146,7 +146,7 @@ pub fn find_song(d: &MaiData, query: &str) -> Result<Song> {
     }
     let mut found = d.filter(&Filter { title: Some(&q), ..Default::default() });
     match found.len() {
-        1 => Ok(found.remove(0)),
+        1 => Ok(found.remove(0).into_owned()),
         2..=5 => {
             found.sort_by_key(|s| s.song_id);
             let list = id_lines(found.iter().map(|s| (&s.song_id, &s.song_name)));

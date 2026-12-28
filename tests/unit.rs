@@ -55,6 +55,13 @@ fn constant_maps() {
     assert_eq!(version_map("霸").unwrap().1, "舞");
     assert_eq!(version_map("鏡").unwrap(), (vec!["maimai でらっくす PRiSM"], "鏡"));
     assert!(version_map("晓").is_none());
+    use maimai_mcp::core::constants::{dx_version_name, new_version_name, new_version_plate};
+    assert_eq!(new_version_name(), "maimai でらっくす CiRCLE");
+    assert_eq!(new_version_plate(), "丸&廻");
+    assert_eq!(dx_version_name("廻"), Some("maimai でらっくす CiRCLE PLUS"));
+    for name in ["丸", "廻"] {
+        assert_eq!(version_map(name).unwrap(), (vec![new_version_name()], new_version_plate()));
+    }
 }
 
 #[test]
@@ -161,4 +168,66 @@ fn output_format_defaults_to_image_with_brief_caption() {
         Reply::image_with_caption(RgbaImage::new(1, 1), "test", "brief", "full detail").into_result(Some("text"));
     assert_eq!(text_only.content.len(), 1);
     assert_eq!(text_only.content[0].as_text().unwrap().text, "full detail");
+}
+
+#[test]
+fn alias_index_preserves_collisions_and_filter_borrows_whole_songs() {
+    use maimai_mcp::core::models::Alias;
+    use std::borrow::Cow;
+    let aliases = vec![
+        Alias { song_id: 1, song_name: "one".into(), alias: vec!["同名".into(), "同名".into()] },
+        Alias { song_id: 2, song_name: "two".into(), alias: vec!["同名".into()] },
+    ];
+    let d = MaiData::new(vec![song(1, "One", &[("5", 5.0), ("7", 7.0)])], aliases, Default::default());
+    assert_eq!(d.alias_by_alias("同名").iter().map(|a| a.song_id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(d.alias_by_id(2).len(), 1);
+    let all = d.filter(&Filter::default());
+    assert!(matches!(all.as_slice(), [Cow::Borrowed(_)]));
+    let partial = d.filter(&Filter { level: Some(&["7"]), matched_diffs_only: true, ..Default::default() });
+    assert_eq!(partial[0].difficulties.len(), 1);
+    assert_eq!(d.by_id(1).unwrap().difficulties.len(), 2);
+}
+
+#[test]
+fn resampling_matches_pillow_rgba_bytes() {
+    use image::imageops::FilterType::{CatmullRom, Lanczos3};
+    use sha2::{Digest, Sha256};
+    let input = image::RgbaImage::from_fn(11, 9, |x, y| {
+        image::Rgba(std::array::from_fn(|c| {
+            if c == 3 {
+                [0, 1, 32, 127, 191, 255][((x + y) % 6) as usize]
+            } else {
+                (x * 17 + y * 39 + c as u32 * 41) as u8
+            }
+        }))
+    });
+    // Independent oracle (Pillow 12.2): hashlib.sha256(PIL.Image.resize(size, filter).tobytes()).
+    for (filter, (w, h), expected) in [
+        (CatmullRom, (17, 4), "419881a43f668451aa2a7ee49fd24adfa7ba5c7fa3d13780d2c81811d2ac0f2d"),
+        (CatmullRom, (5, 13), "a84797db0f32e51da0ee574db8ac7386be2c50d888ebc304dd65abbdc59145a5"),
+        (CatmullRom, (11, 4), "9e37367e01c9f0d39c4f8624a650a21103abf7f9935ee2781a2456a79f9240e7"),
+        (CatmullRom, (17, 9), "01637d84359f628e38522f5bcb15742c0b09445dc525a0b2260d62744e2a5b90"),
+        (Lanczos3, (5, 13), "a72c8775396e64fa36a2e773564d19e7728598b131fd6444573b1eecebd7f1dd"),
+        (Lanczos3, (11, 4), "da44dd25957f98950aa63186c9c0faf5c25082f5e60f6d3260f8733dec74946d"),
+        (Lanczos3, (17, 9), "5a7c8570db222734994adcafeb00679a1457f2595b650262ceb9325f0f5fb614"),
+    ] {
+        let got = maimai_mcp::draw::canvas::resize_with(&input, w, h, filter);
+        assert_eq!(
+            Sha256::digest(got.as_raw()).iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            expected,
+            "{filter:?} {w}x{h}"
+        );
+    }
+    assert_eq!(maimai_mcp::draw::canvas::resize(&input, 11, 9), input);
+}
+
+#[test]
+fn frosted_table_matches_rgba_reference() {
+    use sha2::{Digest, Sha256};
+    let input = image::RgbaImage::from_fn(137, 113, |x, y| {
+        image::Rgba(std::array::from_fn(|c| (x * 17 + y * 23 + c as u32 * 41) as u8))
+    });
+    let img = maimai_mcp::draw::canvas::frosted_card(&input, (7, 19, 124, 103), 0.4);
+    let hash = Sha256::digest(img.as_raw()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hash, "2b31cf9b90060eb5c370620c39ebb0bff1dd45a92f5281e9b82f9e4df4f44382");
 }

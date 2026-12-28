@@ -10,13 +10,11 @@ use image::RgbaImage;
 
 pub const PAGE_SIZE: usize = 14;
 
-pub fn draw_song_list(songs: &[Song], page: usize) -> RgbaImage {
-    let total_page = songs.len().div_ceil(PAGE_SIZE).max(1);
-    let page = page.clamp(1, total_page);
-    let songs = &songs[(page - 1) * PAGE_SIZE..(page * PAGE_SIZE).min(songs.len())];
-    let lines = (songs.len() / 2 + songs.len() % 2) as i32;
-    let height = 200 + lines * 145 + 200;
+// Full result pages share a 1000x1415 decorative background. Cache exactly one
+// (~5.4 MiB); never retain partial pages, song data, a user's scores, or missing art.
+static FULL_PAGE: std::sync::OnceLock<RgbaImage> = std::sync::OnceLock::new();
 
+fn page_background(lines: i32, height: i32) -> RgbaImage {
     let mut bg = gradient(1000, height as u32);
     let layer = |bg: &mut RgbaImage, name: &str, w: u32, h: u32, x: i32, y: i32| {
         if let Some(img) = open_sized(&pic(name), w, h) {
@@ -38,6 +36,39 @@ pub fn draw_song_list(songs: &[Song], page: usize) -> RgbaImage {
     paste_file(&mut im, &pic("moon.png"), 120, 120, 60, 20);
     paste_file(&mut im, &pic("maimai でらっくす PRiSM PLUS.png"), 210, 101, 15, 20);
 
+    im
+}
+
+/// Only the current page crosses into the blocking renderer.
+pub fn draw_song_page(songs: &[Song], page: usize, total_page: usize) -> RgbaImage {
+    let lines = songs.len().div_ceil(2) as i32;
+    let height = 400 + lines * 145;
+    let mut im = if lines == 7 {
+        if let Some(bg) = FULL_PAGE.get() {
+            bg.clone()
+        } else {
+            let bg = page_background(lines, height);
+            if [
+                "aurora.png",
+                "bg_shines.png",
+                "pattern.png",
+                "rainbow.png",
+                "rainbow_bottom.png",
+                "moon.png",
+                "maimai でらっくす PRiSM PLUS.png",
+            ]
+            .iter()
+            .all(|n| pic(n).is_file())
+                && theme_pic(Theme::PrismPlus, "chara_left.png").is_file()
+            {
+                // Publish complete templates only. A missing asset can still be installed without restarting.
+                let _ = FULL_PAGE.set(bg.clone());
+            }
+            bg
+        }
+    } else {
+        page_background(lines, height)
+    };
     let cov = covers(&songs.iter().map(|s| s.song_id).collect::<Vec<_>>(), 80, 80);
     for (num, song) in songs.iter().enumerate() {
         let x = 70 + (num % 2) as i32 * 450;
