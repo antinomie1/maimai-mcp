@@ -20,7 +20,7 @@ pub fn base_path(level: &str) -> std::path::PathBuf {
 }
 
 fn base_image(level: &str) -> Option<RgbaImage> {
-    image::open(base_path(level)).ok().map(|i| i.to_rgba8())
+    image::open(base_path(level)).ok().map(|i| i.into_rgba8())
 }
 
 fn header(im: &mut RgbaImage, y: i32, level: &str) {

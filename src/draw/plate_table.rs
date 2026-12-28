@@ -199,7 +199,7 @@ fn overall(im: &mut RgbaImage, p: &Progress) {
 /// `XX完成表`: overlay on the pre-rendered plate table.
 pub fn draw_plate_table(data: &MaiData, q: &PlateQuery, results: &[Played]) -> Option<RgbaImage> {
     let p = process(data, q, results);
-    let mut im = image::open(table_path(&q.plate_name())).ok()?.to_rgba8();
+    let mut im = image::open(table_path(&q.plate_name())).ok()?.into_rgba8();
     let wu = q.is_wu();
     let (bg, small, width, start_x, gap_x) = if wu {
         ("plate_progress_wu.png", "progress_small_wu.png", 176.0, 292, 204)

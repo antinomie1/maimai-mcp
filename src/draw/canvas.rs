@@ -32,7 +32,7 @@ static CACHE: LazyLock<Cache> = LazyLock::new(Default::default);
 
 fn decode(path: &Path) -> Option<RgbaImage> {
     match image::open(path) {
-        Ok(img) => Some(img.to_rgba8()),
+        Ok(img) => Some(img.into_rgba8()),
         Err(e) => {
             log::warn!("图片加载失败 {}: {e}", path.display());
             None
@@ -75,21 +75,103 @@ pub fn resize(img: &RgbaImage, w: u32, h: u32) -> RgbaImage {
 }
 
 pub fn resize_with(img: &RgbaImage, w: u32, h: u32, filter: imageops::FilterType) -> RgbaImage {
-    let mut pre = img.clone();
-    for p in pre.pixels_mut() {
-        let a = u32::from(p[3]);
-        for c in 0..3 {
-            let t = u32::from(p[c]) * a + 128;
-            p[c] = ((t + (t >> 8)) >> 8) as u8;
+    let (w, h) = (w.max(1), h.max(1));
+    if img.dimensions() == (w, h) {
+        return img.clone();
+    }
+    if img.width() == 0 || img.height() == 0 {
+        return RgbaImage::new(w, h);
+    }
+    let mut pixels = img.clone();
+    let opaque = pixels.pixels().all(|p| p[3] == 255);
+    if !opaque {
+        for p in pixels.pixels_mut() {
+            let a = u32::from(p[3]);
+            for c in &mut p.0[..3] {
+                let t = u32::from(*c) * a + 128;
+                *c = ((t + (t >> 8)) >> 8) as u8;
+            }
         }
     }
-    let mut out = imageops::resize(&pre, w.max(1), h.max(1), filter);
-    for p in out.pixels_mut() {
-        let a = u32::from(p[3]);
-        if a != 0 && a != 255 {
-            let inv = (255 << 16) / a;
-            for c in 0..3 {
-                p[c] = ((u32::from(p[c]) * inv + (1 << 15)) >> 16).min(255) as u8;
+    if pixels.width() != w {
+        pixels = resample_axis(&pixels, w, true, filter);
+    }
+    if pixels.height() != h {
+        pixels = resample_axis(&pixels, h, false, filter);
+    }
+    if !opaque {
+        for p in pixels.pixels_mut() {
+            let a = u32::from(p[3]);
+            if a != 0 && a != 255 {
+                for c in &mut p.0[..3] {
+                    *c = (u32::from(*c) * 255 / a).min(255) as u8;
+                }
+            }
+        }
+    }
+    pixels
+}
+
+// For a byte image the reference rounds and clips after each separable pass,
+// not just at the end. This matters most near transparent and high-contrast edges.
+fn resample_axis(img: &RgbaImage, len: u32, horizontal: bool, filter: imageops::FilterType) -> RgbaImage {
+    use imageops::FilterType::*;
+    let (sw, sh) = img.dimensions();
+    let (w, h, n) = if horizontal { (len, sh, sw) } else { (sw, len, sh) };
+    let scale = f64::from(n) / f64::from(len);
+    let stretch = scale.max(1.0);
+    let radius = match filter {
+        Lanczos3 => 3.,
+        CatmullRom => 2.,
+        _ => return imageops::resize(img, w, h, filter),
+    } * stretch;
+    let sinc = |v: f64| {
+        if v == 0.0 {
+            1.0
+        } else {
+            let z = v * std::f64::consts::PI;
+            z.sin() / z
+        }
+    };
+    let mut weights = Vec::new();
+    let mut spans = Vec::with_capacity(len as usize);
+    for i in 0..len {
+        let center = (f64::from(i) + 0.5) * scale;
+        let lo = ((center - radius + 0.5) as u32).min(n);
+        let hi = ((center + radius + 0.5) as u32).min(n);
+        let kernel = |j: u32| {
+            let x = ((f64::from(j) - center + 0.5) / stretch).abs();
+            if filter == Lanczos3 {
+                if x < 3. { sinc(x) * sinc(x / 3.) } else { 0. }
+            } else if x < 1. {
+                ((1.5 * x - 2.5) * x) * x + 1.
+            } else if x < 2. {
+                ((-0.5 * x + 2.5) * x - 4.) * x + 2.
+            } else {
+                0.
+            }
+        };
+        let sum: f64 = (lo..hi).map(kernel).sum();
+        let start = weights.len();
+        weights.extend((lo..hi).map(|j| ((kernel(j) / sum) * f64::from(1 << 22)).round() as i32));
+        spans.push((lo as usize, start, weights.len()));
+    }
+    let data = img.as_raw();
+    let mut out = RgbaImage::new(w, h);
+    let stride = if horizontal { 4 } else { sw as usize * 4 };
+    for (y, row) in out.as_mut().chunks_exact_mut(w as usize * 4).enumerate() {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let (lo, a, b) = spans[if horizontal { x } else { y }];
+            let mut offset = if horizontal { (y * sw as usize + lo) * 4 } else { (lo * sw as usize + x) * 4 };
+            let mut acc = [1i32 << 21; 4];
+            for &k in &weights[a..b] {
+                for c in 0..4 {
+                    acc[c] += i32::from(data[offset + c]) * k;
+                }
+                offset += stride;
+            }
+            for c in 0..4 {
+                px[c] = (acc[c] >> 22).clamp(0, 255) as u8;
             }
         }
     }

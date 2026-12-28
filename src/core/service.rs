@@ -298,7 +298,7 @@ pub async fn chart_context(user: Option<&User>, song: &Song) -> (Theme, Option<(
 /// Fetches LXNS collection images / QQ avatar for the B50 header.
 pub async fn b50_extras(player: &Player, qq: Option<&str>) -> crate::draw::best50::Extras {
     use crate::core::clients::{online_asset, qq_avatar};
-    let decode = |b: Option<Vec<u8>>| b.and_then(|b| image::load_from_memory(&b).ok()).map(|i| i.to_rgba8());
+    let decode = |b: Option<Vec<u8>>| b.and_then(|b| image::load_from_memory(&b).ok()).map(|i| i.into_rgba8());
     let online = crate::config::CONFIG.assets_online;
     let plate = match (&player.plate, online) {
         (Plate::Id(id), true) => decode(online_asset("plate", *id).await),
