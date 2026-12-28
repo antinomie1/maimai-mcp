@@ -8,11 +8,12 @@ use crate::core::music::{Filter, data};
 use crate::core::{service, store};
 use crate::draw::canvas::{cover_path, open};
 use crate::draw::chart::{Calc, draw_banquet_info, draw_chart_info};
-use crate::draw::song_list::draw_song_list;
+use crate::draw::song_list::{PAGE_SIZE, draw_song_page};
 use crate::error::{AppError, Result};
 use crate::util::{Rng, py_float, qq_hash};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use std::borrow::Cow;
 
 /// Optional user for personal rating gains (`GetUserAndAuthOrNone`).
 fn optional_user(qq: Option<&str>) -> Option<User> {
@@ -67,13 +68,16 @@ async fn chart_reply(song: Song, user: Option<User>, prefix: &str, format: Optio
     Ok(Reply::image_with_caption(img, "chart_info", caption, text))
 }
 
-async fn list_reply(songs: Vec<Song>, page: usize, prefix: String, format: Option<&str>) -> Result<Reply> {
+async fn list_reply(songs: Vec<Cow<'_, Song>>, page: usize, prefix: String, format: Option<&str>) -> Result<Reply> {
     let text = format!("{prefix}{}", id_lines(songs.iter().take(50).map(|s| (&s.song_id, &s.song_name))));
     if !wants_image(format) {
         return Ok(Reply::Text(text));
     }
+    let total = songs.len().div_ceil(PAGE_SIZE).max(1);
+    let page = page.clamp(1, total);
     let caption = format!("{}（第 {page} 页）", prefix.trim_end());
-    let img = render(move || Some(draw_song_list(&songs, page))).await?;
+    let visible: Vec<_> = songs.into_iter().skip((page - 1) * PAGE_SIZE).take(PAGE_SIZE).map(Cow::into_owned).collect();
+    let img = render(move || Some(draw_song_page(&visible, page, total))).await?;
     Ok(Reply::image_with_caption(img, "song_list", caption, text))
 }
 
@@ -99,6 +103,14 @@ pub async fn chart_info(p: ChartInfoParams) -> Result<Reply> {
     let error_msg = format!(
         "未找到别名为「{name}」的歌曲\n※ 可以使用「添加别名」指令给该乐曲添加别名\n※ 如果是歌名的一部分，请使用「查歌」指令查询哦。"
     );
+    let explicit_id =
+        name.get(..2).filter(|p| p.eq_ignore_ascii_case("id")).and_then(|_| name[2..].trim().parse::<u32>().ok());
+    if let Some(id) = explicit_id {
+        return match d.by_id(id) {
+            Some(s) => chart_reply(s.clone(), user, "您要找的是不是：", fmt).await,
+            None => Ok(Reply::Text(format!("未找到ID为「{id}」的乐曲"))),
+        };
+    }
     let mut aliases: Vec<Alias> = d.alias_by_alias(&name).into_iter().cloned().collect();
     if aliases.is_empty() {
         aliases = d.alias_by_alias(&name.to_lowercase()).into_iter().cloned().collect();
@@ -136,8 +148,7 @@ pub async fn chart_info(p: ChartInfoParams) -> Result<Reply> {
             return Ok(Reply::Text(msg + "※ 请使用「id xxxxx」查询指定曲目"));
         }
     }
-    let id_text = name.strip_prefix("id").or_else(|| name.strip_prefix("ID")).map(str::trim).unwrap_or(&name);
-    if let Ok(id) = id_text.parse::<u32>() {
+    if let Ok(id) = name.parse::<u32>() {
         return match d.by_id(id) {
             Some(s) => chart_reply(s.clone(), user, "您要找的是不是：", fmt).await,
             None => Ok(Reply::Text(format!("未找到ID为「{id}」的乐曲"))),
@@ -147,7 +158,7 @@ pub async fn chart_info(p: ChartInfoParams) -> Result<Reply> {
     let head = format!("未找到别名为「{name}」的歌曲，但找到「{}」个相似标题的曲目：\n", found.len());
     match found.len() {
         0 => Ok(Reply::Text(error_msg)),
-        1 => chart_reply(found.remove(0), user, "您要找的是不是：", fmt).await,
+        1 => chart_reply(found.remove(0).into_owned(), user, "您要找的是不是：", fmt).await,
         2..=5 => {
             found.sort_by_key(|s| s.song_id);
             Ok(Reply::Text(format!(
@@ -231,15 +242,7 @@ pub async fn search_song(p: SearchParams) -> Result<Reply> {
     let fmt = p.output_format.as_deref();
     match songs.len() {
         0 => Ok(Reply::Text(not_found.into())),
-        1 => {
-            chart_reply(
-                songs.into_iter().next().unwrap_or_else(|| unreachable!()),
-                optional_user(p.qq.as_deref()),
-                "",
-                fmt,
-            )
-            .await
-        }
+        1 => chart_reply(songs.into_iter().next().unwrap().into_owned(), optional_user(p.qq.as_deref()), "", fmt).await,
         2..=5 => Ok(Reply::Text(id_lines(songs.iter().map(|s| (&s.song_id, &s.song_name))))),
         n => list_reply(songs, page, format!("共找到「{n}」首曲目：\n"), fmt).await,
     }
@@ -318,7 +321,7 @@ pub async fn random_song(p: RandomParams) -> Result<Reply> {
     let Some(song) = Rng::from_time().choice(&songs).cloned() else {
         return Ok(Reply::Text("没有这样的乐曲哦。".into()));
     };
-    chart_reply(song, optional_user(p.qq.as_deref()), "", p.output_format.as_deref()).await
+    chart_reply(song.into_owned(), optional_user(p.qq.as_deref()), "", p.output_format.as_deref()).await
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]

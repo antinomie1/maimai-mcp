@@ -9,6 +9,7 @@ use crate::core::music::{Filter, MaiData, data};
 use crate::core::store;
 use crate::error::{AppError, Result};
 use crate::util::Rng;
+use std::collections::HashMap;
 
 /// Loads a user and checks LXNS authorization (upstream `GetUserAndAuth`).
 pub fn auth_user(qq: &str) -> Result<User> {
@@ -168,7 +169,7 @@ pub async fn song_slots(user: &User, song: &Song) -> Result<Vec<Slot>> {
 /// Rise candidates for one half of B50 (`get_rise_score_list`).
 fn rise_list(
     d: &MaiData,
-    all: &[Played],
+    all: &HashMap<(u32, u8), &Played>,
     dx: bool,
     best: &[Played],
     level: Option<&str>,
@@ -196,15 +197,16 @@ fn rise_list(
         matched_diffs_only: true,
         ..Default::default()
     };
-    let find = |list: &[Played], id: u32, li: u8| list.iter().find(|p| p.song_id == id && p.level_index == li).cloned();
+
     let mut out = Vec::new();
     for song in d.filter(&f) {
         if song.song_id >= 100_000 {
             continue;
         }
         for diff in &song.difficulties {
-            let in_best = find(best, song.song_id, diff.level_index);
-            let old = in_best.clone().or_else(|| find(all, song.song_id, diff.level_index));
+            let key = (song.song_id, diff.level_index);
+            let in_best = best.iter().find(|p| (p.song_id, p.level_index) == key);
+            let old = in_best.or_else(|| all.get(&key).copied());
             if old.as_ref().is_some_and(|o| o.achievements >= 100.5) {
                 continue;
             }
@@ -244,8 +246,12 @@ pub async fn rise(user: &User, level: Option<&str>, score: Option<u32>) -> Resul
     let all = results(user, &RecordsQuery::default()).await?;
     let d = data();
     let mut rng = Rng::from_time();
-    let (sd, sd_low) = rise_list(&d, &all, false, &b50.sd, level, score, &mut rng);
-    let (dx, dx_low) = rise_list(&d, &all, true, &b50.dx, level, score, &mut rng);
+    let mut by_chart = HashMap::with_capacity(all.len());
+    for record in &all {
+        by_chart.entry((record.song_id, record.level_index)).or_insert(record);
+    }
+    let (sd, sd_low) = rise_list(&d, &by_chart, false, &b50.sd, level, score, &mut rng);
+    let (dx, dx_low) = rise_list(&d, &by_chart, true, &b50.dx, level, score, &mut rng);
     if sd.is_empty() && dx.is_empty() {
         return Err(AppError::NoRecommendation);
     }
@@ -260,12 +266,13 @@ pub async fn mai_what_rise(user: &User) -> Option<Song> {
     let last = half.last().filter(|l| l.rating != 0)?;
     let ignore: Vec<u32> = half.iter().filter(|m| m.achievements < 100.5).map(|m| m.song_id).collect();
     let ds = crate::util::round_n(f64::from(last.rating) / 22.4, 1);
-    let list: Vec<Song> = data()
+    let d = data();
+    let list: Vec<_> = d
         .filter(&Filter { level_value: Some((ds, ds + 1.0)), ..Default::default() })
         .into_iter()
         .filter(|s| !ignore.contains(&s.song_id))
         .collect();
-    rng.choice(&list).cloned()
+    rng.choice(&list).map(|s| s.as_ref().clone())
 }
 
 /// Player context for chart cards: (theme, is_full, best list of the song's half).

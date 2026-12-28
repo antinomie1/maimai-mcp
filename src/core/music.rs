@@ -4,6 +4,7 @@
 use crate::config::CONFIG;
 use crate::core::models::{Alias, Difficulty, Song};
 use crate::util::Rng;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock, RwLock};
 
@@ -28,6 +29,8 @@ pub struct MaiData {
     pub songs: Vec<Song>,
     index: HashMap<u32, usize>,
     pub aliases: Vec<Alias>,
+    alias_names: HashMap<String, Vec<usize>>,
+    alias_ids: HashMap<u32, Vec<usize>>,
     pub plates: HashMap<String, Vec<u32>>,
     pub level_data: LevelData,
 }
@@ -55,7 +58,16 @@ fn level_key(lv: &str) -> (f64, u8) {
 impl MaiData {
     pub fn new(songs: Vec<Song>, aliases: Vec<Alias>, plates: HashMap<String, Vec<u32>>) -> Self {
         let index = songs.iter().enumerate().map(|(i, s)| (s.song_id, i)).collect();
-        let mut data = Self { songs, index, aliases, plates, level_data: Vec::new() };
+        let mut data = Self { songs, index, aliases, plates, ..Self::default() };
+        for (i, entry) in data.aliases.iter().enumerate() {
+            data.alias_ids.entry(entry.song_id).or_default().push(i);
+            for alias in &entry.alias {
+                let hits = data.alias_names.entry(alias.clone()).or_default();
+                if hits.last() != Some(&i) {
+                    hits.push(i);
+                }
+            }
+        }
         data.level_data = data.build_level_data();
         data
     }
@@ -149,14 +161,14 @@ impl MaiData {
     }
 
     pub fn alias_by_id(&self, id: u32) -> Vec<&Alias> {
-        self.aliases.iter().filter(|a| a.song_id == id).collect()
+        self.alias_ids.get(&id).into_iter().flatten().map(|&i| &self.aliases[i]).collect()
     }
 
     pub fn alias_by_alias(&self, name: &str) -> Vec<&Alias> {
-        self.aliases.iter().filter(|a| a.alias.iter().any(|x| x == name)).collect()
+        self.alias_names.get(name).into_iter().flatten().map(|&i| &self.aliases[i]).collect()
     }
 
-    pub fn filter(&self, f: &Filter) -> Vec<Song> {
+    pub fn filter(&self, f: &Filter) -> Vec<Cow<'_, Song>> {
         let lower = |s: Option<&str>| s.map(str::to_lowercase);
         let (title, artist, charter) = (lower(f.title), lower(f.artist), lower(f.charter));
         let in_range = |r: Option<(f64, f64)>, v: f64| r.is_none_or(|(a, b)| a <= v && v <= b);
@@ -177,24 +189,25 @@ impl MaiData {
             if f.version_str.is_some_and(|v| !v.contains(&song.version_str.as_str())) || !in_range(f.bpm, song.bpm) {
                 continue;
             }
-            let diffs: Vec<Difficulty> = song
-                .difficulties
-                .iter()
-                .filter(|d| {
-                    f.level.is_none_or(|l| l.contains(&d.level.as_str()))
-                        && in_range(f.level_value, d.level_value)
-                        && charter.as_ref().is_none_or(|c| {
-                            !d.note_designer.is_empty() && d.note_designer.to_lowercase().contains(c.as_str())
-                        })
-                })
-                .cloned()
-                .collect();
-            if !diffs.is_empty() {
-                let mut s = song.clone();
-                if f.matched_diffs_only {
-                    s.difficulties = diffs;
+            let matches_diff = |d: &Difficulty| {
+                f.level.is_none_or(|l| l.contains(&d.level.as_str()))
+                    && in_range(f.level_value, d.level_value)
+                    && charter.as_ref().is_none_or(|c| {
+                        !d.note_designer.is_empty() && d.note_designer.to_lowercase().contains(c.as_str())
+                    })
+            };
+            if !f.matched_diffs_only {
+                if song.difficulties.iter().any(matches_diff) {
+                    out.push(Cow::Borrowed(song));
                 }
-                out.push(s);
+            } else if song.difficulties.iter().all(&matches_diff) {
+                if !song.difficulties.is_empty() {
+                    out.push(Cow::Borrowed(song));
+                }
+            } else if song.difficulties.iter().any(&matches_diff) {
+                let mut selected = song.clone();
+                selected.difficulties.retain(matches_diff);
+                out.push(Cow::Owned(selected));
             }
         }
         out

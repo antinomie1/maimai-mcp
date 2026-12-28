@@ -10,11 +10,9 @@ use image::RgbaImage;
 
 pub const PAGE_SIZE: usize = 14;
 
-pub fn draw_song_list(songs: &[Song], page: usize) -> RgbaImage {
-    let total_page = songs.len().div_ceil(PAGE_SIZE).max(1);
-    let page = page.clamp(1, total_page);
-    let songs = &songs[(page - 1) * PAGE_SIZE..(page * PAGE_SIZE).min(songs.len())];
-    let lines = (songs.len() / 2 + songs.len() % 2) as i32;
+/// Only the current page crosses into the blocking renderer.
+pub fn draw_song_page(songs: &[Song], page: usize, total_page: usize) -> RgbaImage {
+    let lines = songs.len().div_ceil(2) as i32;
     let height = 200 + lines * 145 + 200;
 
     let mut bg = gradient(1000, height as u32);

@@ -169,3 +169,21 @@ fn output_format_defaults_to_image_with_brief_caption() {
     assert_eq!(text_only.content.len(), 1);
     assert_eq!(text_only.content[0].as_text().unwrap().text, "full detail");
 }
+
+#[test]
+fn alias_index_preserves_collisions_and_filter_borrows_whole_songs() {
+    use maimai_mcp::core::models::Alias;
+    use std::borrow::Cow;
+    let aliases = vec![
+        Alias { song_id: 1, song_name: "one".into(), alias: vec!["同名".into(), "同名".into()] },
+        Alias { song_id: 2, song_name: "two".into(), alias: vec!["同名".into()] },
+    ];
+    let d = MaiData::new(vec![song(1, "One", &[("5", 5.0), ("7", 7.0)])], aliases, Default::default());
+    assert_eq!(d.alias_by_alias("同名").iter().map(|a| a.song_id).collect::<Vec<_>>(), [1, 2]);
+    assert_eq!(d.alias_by_id(2).len(), 1);
+    let all = d.filter(&Filter::default());
+    assert!(matches!(all.as_slice(), [Cow::Borrowed(_)]));
+    let partial = d.filter(&Filter { level: Some(&["7"]), matched_diffs_only: true, ..Default::default() });
+    assert_eq!(partial[0].difficulties.len(), 1);
+    assert_eq!(d.by_id(1).unwrap().difficulties.len(), 2);
+}
