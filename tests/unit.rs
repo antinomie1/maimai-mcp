@@ -220,3 +220,14 @@ fn resampling_matches_pillow_rgba_bytes() {
     }
     assert_eq!(maimai_mcp::draw::canvas::resize(&input, 11, 9), input);
 }
+
+#[test]
+fn frosted_table_matches_rgba_reference() {
+    use sha2::{Digest, Sha256};
+    let input = image::RgbaImage::from_fn(137, 113, |x, y| {
+        image::Rgba(std::array::from_fn(|c| (x * 17 + y * 23 + c as u32 * 41) as u8))
+    });
+    let img = maimai_mcp::draw::canvas::frosted_card(&input, (7, 19, 124, 103), 0.4);
+    let hash = Sha256::digest(img.as_raw()).iter().map(|b| format!("{b:02x}")).collect::<String>();
+    assert_eq!(hash, "2b31cf9b90060eb5c370620c39ebb0bff1dd45a92f5281e9b82f9e4df4f44382");
+}

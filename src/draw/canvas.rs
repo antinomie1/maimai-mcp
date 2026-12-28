@@ -53,7 +53,7 @@ pub fn open_sized(path: &Path, w: u32, h: u32) -> Option<Arc<RgbaImage>> {
     }
     let raw = decode(path)?;
     let img = Arc::new(if w == 0 || (raw.width() == w && raw.height() == h) { raw } else { resize(&raw, w, h) });
-    if !path.starts_with(mai_dir("cover"))
+    if (!path.starts_with(mai_dir("cover")) || path.file_name().is_some_and(|n| n == "0.png"))
         && let Ok(mut c) = CACHE.write()
     {
         c.insert(key, img.clone());
@@ -264,63 +264,104 @@ pub fn gradient(width: u32, height: u32) -> RgbaImage {
     img
 }
 
-/// Pillow `rounded_rectangle((x0, y0, x1, y1), radius)` coverage test (inclusive box).
-fn in_rounded(px: i32, py: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> bool {
-    if px < x0 || py < y0 || px > x1 || py > y1 {
-        return false;
+// A three-pass extended box filter, with edge replication and one rounding per pass.
+// The fractional outer samples approximate a Gaussian with the requested variance.
+fn blur<const C: usize>(mut data: Vec<u8>, w: usize, h: usize, sigma: f32) -> Vec<u8> {
+    if w == 0 || h == 0 {
+        return data;
     }
-    let cx = if px < x0 + r {
-        x0 + r
-    } else if px > x1 - r {
-        x1 - r
-    } else {
-        return true;
-    };
-    let cy = if py < y0 + r {
-        y0 + r
-    } else if py > y1 - r {
-        y1 - r
-    } else {
-        return true;
-    };
-    let (dx, dy) = ((px - cx) as f32, (py - cy) as f32);
-    dx * dx + dy * dy <= (r as f32 + 0.5).powi(2)
-}
-
-/// Upstream `generate_frosted_card`: blurred translucent rounded card with drop shadow.
-pub fn frosted_card(im: &RgbaImage, b: (u32, u32, u32, u32), alpha: f32) -> RgbaImage {
-    let (w, h) = (b.2 - b.0, b.3 - b.1);
-    let mut card = imageops::fast_blur(&crop(im, b.0, b.1, w, h), 4.0);
-    let white = RgbaImage::from_pixel(w, h, image::Rgba([255, 255, 255, (255.0 * alpha) as u8]));
-    paste(&mut card, &white, 0, 0);
-
-    let (sw, sh) = (w + 20, h + 20);
-    let mut shadow = RgbaImage::new(sw, sh);
-    for (x, y, p) in shadow.enumerate_pixels_mut() {
-        if in_rounded(x as i32, y as i32, 15, 15, 15 + w as i32, 15 + h as i32, 25) {
-            *p = image::Rgba([0, 0, 0, 50]);
+    let var = sigma * sigma / 3.;
+    let r = ((f64::from(12. * var + 1.).sqrt() - 1.) / 2.).floor() as usize;
+    let n = r as f32;
+    let frac = (2. * n + 1.) * (n * (n + 1.) - 3. * var) / (6. * (var - (n + 1.) * (n + 1.)));
+    let inner = ((1u32 << 24) as f32 / (2. * (n + frac) + 1.)) as u32;
+    let outer = ((1u32 << 24) - (2 * r as u32 + 1) * inner) / 2;
+    let mut tmp = vec![0; data.len()];
+    for (width, height) in [(w, h), (h, w)] {
+        for _ in 0..3 {
+            for (line, out) in data.chunks_exact(width * C).zip(tmp.chunks_exact_mut(width * C)) {
+                let mut sum = [0u32; C];
+                for c in 0..C {
+                    sum[c] = u32::from(line[c]) * r as u32;
+                    for i in 0..=r {
+                        sum[c] += u32::from(line[i.min(width - 1) * C + c]);
+                    }
+                }
+                for (x, pix) in out.chunks_exact_mut(C).enumerate() {
+                    let left = x.saturating_sub(r + 1) * C;
+                    let first = x.saturating_sub(r) * C;
+                    let right = (x + r + 1).min(width - 1) * C;
+                    for c in 0..C {
+                        let last = u32::from(line[right + c]);
+                        let value = sum[c] * inner + (u32::from(line[left + c]) + last) * outer;
+                        pix[c] = ((value + (1 << 23)) >> 24) as u8;
+                        sum[c] = sum[c] - u32::from(line[first + c]) + last;
+                    }
+                }
+            }
+            std::mem::swap(&mut data, &mut tmp);
         }
-    }
-    let shadow = imageops::fast_blur(&shadow, 3.0);
-
-    let mut layer = RgbaImage::new(im.width(), im.height());
-    let (sx, sy) = (b.0 as i64 + 10 - 15, b.1 as i64 + 10 - 15);
-    imageops::replace(&mut layer, &shadow, sx, sy);
-    for y in 0..h {
-        for x in 0..w {
-            if in_rounded(x as i32, y as i32, 0, 0, w as i32, h as i32, 25) {
-                let (tx, ty) = (b.0 + x, b.1 + y);
-                if tx < layer.width() && ty < layer.height() {
-                    layer.put_pixel(tx, ty, *card.get_pixel(x, y));
+        // Transpose in tiles so the same row kernel serves both axes.
+        for x0 in (0..width).step_by(32) {
+            for y0 in (0..height).step_by(32) {
+                for y in y0..(y0 + 32).min(height) {
+                    for x in x0..(x0 + 32).min(width) {
+                        let (a, b) = ((y * width + x) * C, (x * height + y) * C);
+                        tmp[b..b + C].copy_from_slice(&data[a..a + C]);
+                    }
                 }
             }
         }
+        std::mem::swap(&mut data, &mut tmp);
     }
-    let mut out = im.clone();
-    paste(&mut out, &layer, 0, 0);
-    out
+    data
 }
 
+// Exact scanline starts for the 25px rounded corners in both table templates.
+fn inset(row: usize, width: usize, height: usize) -> usize {
+    const ARC: [usize; 26] = [21, 17, 15, 13, 11, 10, 9, 8, 7, 6, 5, 4, 4, 3, 3, 2, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0];
+    let r = 25.min(width / 2).min(height / 2);
+    let y = row.min(height - row).min(r);
+    if r == 25 {
+        ARC[y]
+    } else if r == 0 {
+        0
+    } else {
+        // Short custom boxes use the same quarter-circle profile scaled to fit.
+        (ARC[y * 25 / r] * r + 12) / 25
+    }
+}
+
+pub fn frosted_card(im: &RgbaImage, b: (u32, u32, u32, u32), alpha: f32) -> RgbaImage {
+    let (w, h) = ((b.2 - b.0) as usize, (b.3 - b.1) as usize);
+    let mut out = im.clone();
+    if w == 0 || h == 0 || b.2 > im.width() || b.3 > im.height() {
+        return out;
+    }
+    let roi = crop(im, b.0, b.1, w as u32, h as u32);
+    let mut card = RgbaImage::from_raw(w as u32, h as u32, blur::<4>(roi.into_raw(), w, h, 4.)).unwrap();
+    let white = RgbaImage::from_pixel(w as u32, h as u32, image::Rgba([255, 255, 255, (255. * alpha) as u8]));
+    paste(&mut card, &white, 0, 0);
+    let (sw, sh) = (w + 20, h + 20);
+    let mut alpha = vec![0; sw * sh];
+    for y in 0..=h {
+        let margin = inset(y, w, h);
+        let start = (y + 15) * sw + 15;
+        alpha[start + margin..=start + w - margin].fill(50);
+    }
+    let alpha = blur::<1>(alpha, sw, sh, 3.);
+    let mut layer =
+        RgbaImage::from_fn(sw as u32, sh as u32, |x, y| image::Rgba([0, 0, 0, alpha[y as usize * sw + x as usize]]));
+    for y in 0..h {
+        let left = inset(y, w, h);
+        let right = (w + 1 - left).min(w);
+        let target = ((y + 5) * sw + 5 + left) * 4;
+        layer.as_mut()[target..target + (right - left) * 4]
+            .copy_from_slice(&card.as_raw()[(y * w + left) * 4..(y * w + right) * 4]);
+    }
+    paste(&mut out, &layer, b.0 as i32 - 5, b.1 as i32 - 5);
+    out
+}
 /// Standard table background (`_generate_bg` / `DrawScore.__init__`).
 pub fn table_bg(height: u32, separator: Option<i32>) -> RgbaImage {
     let mut im = gradient(1400, height);
