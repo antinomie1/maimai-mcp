@@ -77,6 +77,7 @@ LXNS_DEV_TOKEN=...                       # 落雪开发者 Token（可选）
 从 [GitHub Releases](https://github.com/antinomie1/maimai-mcp/releases) 下载适合您系统架构的压缩包（Windows / Linux），解压后直接使用。
 
 ### 2. 方式 B：从源码编译
+需要 Rust 和 C 工具链（Linux 可用 GCC/Clang，Windows 使用 MSVC）；字体栅格器随二进制构建，不要求单独安装系统字体库。
 ```bash
 cargo build --release
 ```
