@@ -11,6 +11,7 @@
 
 - [Cloudreve](https://cloud.yuzuchan.moe/f/34s7/Resource%20CN1.55.7z) / [OneDrive](https://yuzuai-my.sharepoint.com/:u:/g/personal/yuzu_yuzuchan_moe/IQBGKHie6MAaTZy3rME7Q-ruAVKgXDCKROqz5e25KtMeeVY?e=53eC6a)
 - 增量包（`鏡` / `廻` 牌与新曲绘）：[Resource 3.1.5 UPDATE](https://cloud.yuzuchan.moe/f/x3f3/Resource%203.1.5%20UPDATE.7z)，覆盖解压到同一 `static`。
+- 舞萌DX 2027：在以上资源基础上覆盖 [Resource 3.1.8 UPDATE](https://cloud.yuzuchan.moe/f/XpTg/Resource%203.1.8%20UPDATE.7z)，包括丸、廻牌子与新版条件图。
 
 `static/data`（曲目、别名、牌子数据）与 `static/mai/rating_table`、`static/mai/plate_table`（定数表、完成表底图）
 无需手动准备：服务启动时自动联网获取数据并生成表格，之后每天 04:00（UTC+8）自动更新；网络失败时回退到本地暂存文件。

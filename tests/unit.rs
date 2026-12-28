@@ -55,6 +55,13 @@ fn constant_maps() {
     assert_eq!(version_map("霸").unwrap().1, "舞");
     assert_eq!(version_map("鏡").unwrap(), (vec!["maimai でらっくす PRiSM"], "鏡"));
     assert!(version_map("晓").is_none());
+    use maimai_mcp::core::constants::{dx_version_name, new_version_name, new_version_plate};
+    assert_eq!(new_version_name(), "maimai でらっくす CiRCLE");
+    assert_eq!(new_version_plate(), "丸&廻");
+    assert_eq!(dx_version_name("廻"), Some("maimai でらっくす CiRCLE PLUS"));
+    for name in ["丸", "廻"] {
+        assert_eq!(version_map(name).unwrap(), (vec![new_version_name()], new_version_plate()));
+    }
 }
 
 #[test]

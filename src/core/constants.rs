@@ -78,7 +78,7 @@ pub const SD_VERSION: [(&str, &str); 17] = [
     ("輝", "maimai FiNALE"),
     ("辉", "maimai FiNALE"),
 ];
-pub const DX_ONLY_VERSION: [(&str, &str); 14] = [
+pub const DX_ONLY_VERSION: [(&str, &str); 16] = [
     ("熊", "maimai でらっくす"),
     ("華", "maimai でらっくす PLUS"),
     ("华", "maimai でらっくす PLUS"),
@@ -93,6 +93,8 @@ pub const DX_ONLY_VERSION: [(&str, &str); 14] = [
     ("镜", "maimai でらっくす PRiSM"),
     ("鏡", "maimai でらっくす PRiSM"),
     ("彩", "maimai でらっくす PRiSM PLUS"),
+    ("丸", "maimai でらっくす CiRCLE"),
+    ("廻", "maimai でらっくす CiRCLE PLUS"),
 ];
 
 /// `DX_VERSION` entries in upstream insertion order.
@@ -105,7 +107,7 @@ pub fn dx_version_name(key: &str) -> Option<&'static str> {
 }
 
 /// `DX_CN_VERSION`: (CN title, plate key, version name).
-pub const DX_CN_VERSION: [(&str, &str, &str); 7] = [
+pub const DX_CN_VERSION: [(&str, &str, &str); 8] = [
     ("舞萌DX", "熊&华", "maimai でらっくす"),
     ("舞萌DX 2021", "爽&煌", "maimai でらっくす Splash"),
     ("舞萌DX 2022", "宙&星", "maimai でらっくす UNiVERSE"),
@@ -113,6 +115,7 @@ pub const DX_CN_VERSION: [(&str, &str, &str); 7] = [
     ("舞萌DX 2024", "双&宴", "maimai でらっくす BUDDiES"),
     ("舞萌DX 2025", "鏡", "maimai でらっくす PRiSM"),
     ("舞萌DX 2026", "彩", "maimai でらっくす PRiSM PLUS"),
+    ("舞萌DX 2027", "丸&廻", "maimai でらっくす CiRCLE"),
 ];
 
 /// Newest version name (`list(DX_CN_VERSION.values())[-1][-1]`).
@@ -151,6 +154,7 @@ pub fn version_map(key: &str) -> Option<(Vec<&'static str>, &'static str)> {
         "宙" | "星" => (vec![sd("宙")], "宙&星"),
         "祭" | "祝" => (vec![sd("祭")], "祭&祝"),
         "双" | "宴" => (vec![sd("双")], "双&宴"),
+        "丸" | "廻" => (vec![sd("丸")], "丸&廻"),
         "超" | "檄" | "橙" | "暁" | "桃" | "櫻" | "紫" | "菫" | "白" | "雪" | "輝" | "镜" | "鏡" | "彩" =>
         {
             let name =

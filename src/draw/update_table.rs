@@ -186,7 +186,11 @@ fn plate_jobs(data: &MaiData) -> Vec<Job<'_>> {
 }
 
 pub fn tables_exist() -> bool {
-    base_path("13").exists() && base_path("15").exists() && table_path("舞-1").exists() && table_path("彩").exists()
+    base_path("13").exists()
+        && base_path("15").exists()
+        && table_path("舞-1").exists()
+        && table_path("丸").exists()
+        && table_path("廻").exists()
 }
 
 /// Renders and saves every rating table (lv7–15) and plate table.
