@@ -26,3 +26,7 @@ lto = "thin"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# 0.24.0 from crates.io uses a stale zlib include directory on MSVC.
+[patch.crates-io]
+freetype-sys = { git = "https://github.com/PistonDevelopers/freetype-sys.git", rev = "6800bdf96a92c412cd2df095f032665db79928a8" }

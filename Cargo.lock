@@ -447,8 +447,7 @@ dependencies = [
 [[package]]
 name = "freetype-sys"
 version = "0.24.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "098c6b459761df29a11a1c927d398efbee12eace9a2c534b6e433f0bc2871d0a"
+source = "git+https://github.com/PistonDevelopers/freetype-sys.git?rev=6800bdf96a92c412cd2df095f032665db79928a8#6800bdf96a92c412cd2df095f032665db79928a8"
 dependencies = [
  "cc",
  "libz-sys",

@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    # Build and check archives on build-fix branches without publishing them.
+    branches: ["fix/**-build"]
     tags:
       - "v*"
   workflow_dispatch:
@@ -62,6 +64,44 @@ jobs:
           archive = Path(shutil.make_archive(str(stage), e["FORMAT"], stage.parent, stage.name))
           with open(e["GITHUB_ENV"], "a", encoding="utf-8") as f:
               print(f"ARCHIVE_PATH={archive}", file=f)
+
+      - name: Run tests with the release toolchain
+        if: github.ref_type == 'branch'
+        run: cargo test --locked --release --all-targets --target ${{ matrix.target }}
+
+      - name: Set up Python for the package smoke test
+        if: github.ref_type == 'branch'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Prepare the pinned render fixture
+        if: github.ref_type == 'branch'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --disable-pip-version-check Pillow==12.2.0 numpy==2.3.5
+          mkdir render-check
+          cd render-check
+          curl -fsSL --retry 3 -o fonts.deb https://deb.debian.org/debian/pool/main/f/fonts-dejavu/fonts-dejavu-core_2.37-8_all.deb
+          echo "86635b3d25b3655fc11cb3ecc3af59f0bf19643b02b94f2de48bd10253cdba12  fonts.deb" | sha256sum -c -
+          7z x -so fonts.deb data.tar.xz | tar -xJf - ./usr/share/fonts/truetype/dejavu/DejaVuSans.ttf
+
+      - name: Verify archive contents and render from the packaged executable
+        if: github.ref_type == 'branch'
+        shell: python
+        env:
+          BINARY: ${{ matrix.binary_name }}
+        run: |
+          import os, shutil, subprocess, sys
+          from pathlib import Path
+          root = Path("render-check")
+          shutil.unpack_archive(os.environ["ARCHIVE_PATH"], root)
+          package, = root.glob("maimai-mcp-*")
+          for file in ["README.md", "LICENSE", "LICENSE-UPSTREAM", "docs/FONT-LICENSES.txt"]:
+              assert (package / file).is_file(), file
+          font = root / "usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+          subprocess.run([sys.executable, "tests/stdio_render.py", package / os.environ["BINARY"], font, "--samples", "1"], check=True)
 
       - name: Upload Release Asset
         uses: softprops/action-gh-release@v2
